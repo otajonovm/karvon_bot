@@ -96,3 +96,23 @@ CREATE INDEX IF NOT EXISTS idx_order_tracking_order ON order_tracking (order_id)
 CREATE INDEX IF NOT EXISTS idx_order_tracking_latest ON order_tracking (order_id, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_orders_status ON orders (status);
 CREATE INDEX IF NOT EXISTS idx_orders_route ON orders (from_region, to_region, car_type);
+
+-- Deferred UX columns (also in migration_ux_deferred.sql)
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS price_uzs BIGINT;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS price_text TEXT;
+ALTER TABLE drivers ADD COLUMN IF NOT EXISTS accepts_return BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE brokers ADD COLUMN IF NOT EXISTS intro_seen BOOLEAN NOT NULL DEFAULT false;
+
+CREATE TABLE IF NOT EXISTS bot_sessions (
+  user_id    BIGINT NOT NULL,
+  flow       TEXT NOT NULL,
+  state      JSONB NOT NULL DEFAULT '{}'::jsonb,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (user_id, flow)
+);
+
+CREATE TABLE IF NOT EXISTS service_heartbeats (
+  service  TEXT PRIMARY KEY,
+  seen_at  TIMESTAMPTZ NOT NULL,
+  detail   TEXT
+);

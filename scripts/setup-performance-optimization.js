@@ -106,7 +106,7 @@ console.log('□ 5. Monitor logs for query performance improvements\n');
 
 console.log('🚀 Step 6: New Features Enabled\n');
 console.log('✓ lib/cache.js          - Memory caching (60-180s TTL)');
-console.log('✓ lib/batchHandler.js   - Optimized async batching');
+console.log('✓ lib/notifications.js  - Driver push');
 console.log('✓ lib/performanceMonitor.js - Performance tracking');
 console.log('✓ SQL indexes            - B-Tree + Composite indexes');
 console.log('✓ Cleanup function       - Auto-archive stale orders\n');
