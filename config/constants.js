@@ -1,4 +1,4 @@
-/** AI va filtrlash uchun 8 ta bosh viloyat markazi */
+/** AI va filtrlash uchun 14 ta hudud */
 const CANONICAL_CITIES = [
   'Toshkent',
   "Farg'ona",
@@ -6,13 +6,20 @@ const CANONICAL_CITIES = [
   'Namangan',
   'Samarqand',
   'Buxoro',
+  'Navoiy',
+  'Jizzax',
+  'Sirdaryo',
   'Qashqadaryo',
   'Surxondaryo',
+  'Xorazm',
+  "Qoraqalpog'iston",
 ];
+
+const UNKNOWN_CAR_TYPE = "Ko'rsatilmagan";
 
 const REGIONS = CANONICAL_CITIES;
 
-const CAR_TYPES = ['Labo/Damas', 'Gazel', 'Isuzu', 'Fura'];
+const CAR_TYPES = ['Labo/Damas', 'Gazel', 'Isuzu', 'Fura', UNKNOWN_CAR_TYPE];
 
 const BODY_TYPES = [
   { slug: 'tent', label: 'Tent', emoji: '⛺' },
@@ -20,22 +27,27 @@ const BODY_TYPES = [
   { slug: 'bort', label: 'Butka/Bort', emoji: '📦' },
 ];
 
-/** Marshrut wizard — 8 ta viloyat */
+/** Marshrut wizard — 14 ta hudud */
 const DRIVER_WIZARD_REGIONS = [
-  { slug: 'toshkent',  label: 'Toshkent'     },
-  { slug: 'fargona',   label: "Farg'ona"     },
-  { slug: 'andijon',   label: 'Andijon'      },
-  { slug: 'namangan',  label: 'Namangan'     },
-  { slug: 'samarqand', label: 'Samarqand'    },
-  { slug: 'buxoro',    label: 'Buxoro'       },
-  { slug: 'qashqa',    label: 'Qashqadaryo'  },
-  { slug: 'surxon',    label: 'Surxondaryo' },
+  { slug: 'toshkent', label: 'Toshkent' },
+  { slug: 'fargona', label: "Farg'ona" },
+  { slug: 'andijon', label: 'Andijon' },
+  { slug: 'namangan', label: 'Namangan' },
+  { slug: 'samarqand', label: 'Samarqand' },
+  { slug: 'buxoro', label: 'Buxoro' },
+  { slug: 'navoiy', label: 'Navoiy' },
+  { slug: 'jizzax', label: 'Jizzax' },
+  { slug: 'sirdaryo', label: 'Sirdaryo' },
+  { slug: 'qashqa', label: 'Qashqadaryo' },
+  { slug: 'surxon', label: 'Surxondaryo' },
+  { slug: 'xorazm', label: 'Xorazm' },
+  { slug: 'qoraqalpoq', label: "Qoraqalpog'iston" },
 ];
 
 /** @deprecated — routeMatch uchun */
 const DRIVER_CITIES = DRIVER_WIZARD_REGIONS.map((r) => ({
   ...r,
-  region: r.label === 'Toshkent' ? 'Toshkent' : r.label === 'Samarqand' ? 'Samarqand' : r.label === 'Buxoro' ? 'Buxoro' : 'Vodiy',
+  region: r.label,
 }));
 
 /** Shahar label → REGIONS dagi region nomi */
@@ -75,13 +87,17 @@ const ROUTES = REGIONS.flatMap((from) =>
   REGIONS.filter((to) => to !== from).map((to) => `${from}-${to}`)
 );
 
+const REGION_LIST =
+  "Toshkent, Farg'ona, Andijon, Namangan, Samarqand, Buxoro, Navoiy, Jizzax, Sirdaryo, Qashqadaryo, Surxondaryo, Xorazm, Qoraqalpog'iston";
+
 const GEMINI_SYSTEM_INSTRUCTION = `Extract logistics data from Uzbek Telegram cargo group messages.
 Return strict raw JSON only (no markdown) with keys: from_region, to_region, car_type, cargo_details, phone_number.
 
-Normalize regions to EXACTLY one of: Toshkent, Farg'ona, Andijon, Namangan, Samarqand, Buxoro, Qashqadaryo, Surxondaryo.
-Map districts: Qo'qon/Marg'ilon/Rishton/Oltiariq/Quva/Bog'dod/Uchko'prik→Farg'ona; Asaka/Shahrixon/Xo'jaobod/Bo'z/Marhamat/Qorasuv→Andijon; Chust/Pop/Kosonsoy/To'raqo'rg'on/Uychi→Namangan; Kattaqo'rg'on/Urgut/Toyloq/Oqdaryo/Pastdarg'om→Samarqand; Qarshi/Shahrisabz/Kitob/G'uzor/Koson/Nishon→Qashqadaryo; Termiz/Denov/Sherobod/Sho'rchi/Boysun→Surxondaryo.
-Never use Vodiy or Voha — always pick the specific province center above.
-Normalize car_type to exactly: Labo/Damas, Gazel, Isuzu, Fura.
+Normalize regions to EXACTLY one of: ${REGION_LIST}.
+Map districts: Qo'qon/Marg'ilon/Rishton/Oltiariq/Quva/Bog'dod/Uchko'prik→Farg'ona; Asaka/Shahrixon/Xo'jaobod/Bo'z/Marhamat/Qorasuv→Andijon; Chust/Pop/Kosonsoy/To'raqo'rg'on/Uychi→Namangan; Kattaqo'rg'on/Urgut/Toyloq/Oqdaryo/Pastdarg'om→Samarqand; Qarshi/Shahrisabz/Kitob/G'uzor/Koson/Nishon→Qashqadaryo; Termiz/Denov/Sherobod/Sho'rchi/Boysun→Surxondaryo; Zarafshon/Uchquduq→Navoiy; Guliston/Yangiyer→Sirdaryo; Urganch/Xiva→Xorazm; Nukus→Qoraqalpog'iston.
+Never map Navoiy/Jizzax/Sirdaryo/Xorazm/Qoraqalpog'iston to Qashqadaryo — keep their own names.
+Never use Vodiy or Voha — always pick the specific province above.
+Normalize car_type to exactly: Labo/Damas, Gazel, Isuzu, Fura. If unknown use Ko'rsatilmagan.
 phone_number must include country code (+998...).
 
 If spam, advertisement, or not a cargo transport offer, return {"error": "spam"}.
@@ -95,7 +111,6 @@ function isGroupChatRef(ref) {
   if (!s) return false;
   if (s.startsWith('@')) return true;
   if (s.startsWith('-')) return true;
-  // Faqat musbat raqam — odatda user lichka ID, guruh emas
   return !/^\d+$/.test(s);
 }
 
@@ -109,10 +124,7 @@ function loadCargoGroups() {
     .filter(isGroupChatRef)
     .filter((g) => !royal || g !== royal);
 
-  const hardcoded = [
-    // 'logistika_guruhi',
-    // '-1001234567890',
-  ].filter(Boolean);
+  const hardcoded = [].filter(Boolean);
 
   return fromEnv.length > 0 ? fromEnv : hardcoded;
 }
@@ -175,9 +187,13 @@ function isAdmin(userId) {
   return getAdminIds().includes(Number(userId));
 }
 
+const PHONE_REVEAL_LIMIT = Math.max(1, Number(process.env.PHONE_REVEAL_LIMIT) || 5);
+const BROKER_TRIAL_DAYS = Math.max(0, Number(process.env.BROKER_TRIAL_DAYS) || 3);
+
 module.exports = {
   REGIONS,
   CANONICAL_CITIES,
+  UNKNOWN_CAR_TYPE,
   CAR_TYPES,
   BODY_TYPES,
   DRIVER_WIZARD_REGIONS,
@@ -190,6 +206,7 @@ module.exports = {
   DRIVER_STATUS,
   ROUTES,
   GEMINI_SYSTEM_INSTRUCTION,
+  REGION_LIST,
   CARGO_GROUPS,
   CROSSPOST_GROUPS,
   CROSSPOST_DM_IDS,
@@ -200,4 +217,6 @@ module.exports = {
   notifyAllDrivers,
   getAdminIds,
   isAdmin,
+  PHONE_REVEAL_LIMIT,
+  BROKER_TRIAL_DAYS,
 };

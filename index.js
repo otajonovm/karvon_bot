@@ -62,18 +62,34 @@ const {
 } = require('./lib/dispatchReport');
 const {
   PAYMENT_PLANS,
-  PAYMENT_CARD,
-  PAYMENT_CARD_HOLDER,
+  REJECT_REASONS,
   ADMIN_CHAT_ID,
   ADMIN_USERNAME,
+  ADMIN_HOURS,
+  getPaymentCard,
+  getPaymentCardHolder,
   canPublishOrder,
   reserveOrderSlot,
   releaseOrderSlot,
-  createPayment,
+  createAwaitingPayment,
+  getAwaitingPayment,
+  cancelAwaitingPayment,
+  attachReceipt,
+  getPayment,
+  listUserPayments,
+  listPendingPayments,
+  storeAdminMessageRef,
   approvePayment,
   rejectPayment,
+  reopenForReceipt,
   paymentPlanLabel,
+  formatMoney,
+  subscriptionStatusText,
+  getSubscriptionUser,
+  isPaymentConfigured,
 } = require('./lib/subscriptions');
+const { recordPhoneReveal } = require('./lib/phoneReveals');
+const { startSubscriptionLoops } = require('./lib/subscriptionReminders');
 const { isOrderActive, EXPIRED_USER_MSG } = require('./lib/orders');
 const {
   scheduleFeedback,
@@ -129,7 +145,7 @@ const wizardSessions = new Map();
 
 // Haydovchi profil wizard
 const profileSessions = new Map();
-const receiptSessions = new Map();
+// receiptSessions o'rniga payments jadvali (awaiting_receipt)
 
 const CAR_SLUG_MAP = {
   fura: 'Fura',
@@ -282,7 +298,7 @@ async function askDriverBody(ctx, session) {
   await editWizard(
     ctx,
     next,
-    `Moshina: <b>${session.car_type}</b>\n\n📦 Kuzov turini tanlang:`,
+    `Mashina: <b>${session.car_type}</b>\n\n📦 Kuzov turini tanlang:`,
     driverBodyKeyboard()
   );
 }
@@ -297,7 +313,7 @@ async function askDriverPlate(ctx, session) {
   await editWizard(
     ctx,
     next,
-    `Moshina: <b>${session.car_type}</b> · ${session.body_type || ''}\n\n` +
+    `Mashina: <b>${session.car_type}</b> · ${session.body_type || ''}\n\n` +
       '📝 Mashina davlat raqamini kiriting:\n' +
       '<i>(Misol: 01 A 777 AA)</i>',
     { reply_markup: { inline_keyboard: [] } }
@@ -309,7 +325,7 @@ async function askDriverLocation(ctx, session) {
   await editWizard(
     ctx,
     next,
-    `Moshina: <b>${session.car_type}</b> · <code>${session.truck_number || ''}</code>\n\n` +
+    `Mashina: <b>${session.car_type}</b> · <code>${session.truck_number || ''}</code>\n\n` +
       '📍 Hozir qaysi viloyatdasiz?',
     driverRegionKeyboard('drv_loc')
   );
@@ -387,16 +403,39 @@ function clearBroker(userId) {
 
 function subscriptionKeyboard() {
   return Markup.inlineKeyboard([
-    [
-      Markup.button.callback('💳 Haftalik PRO (19 000)', 'pay_plan_pro_weekly'),
-    ],
-    [
-      Markup.button.callback('💳 Oylik PRO (49 000)', 'pay_plan_pro_monthly'),
-    ],
-    [
-      Markup.button.callback('💳 Bittalik (5 000)', 'pay_plan_single_order'),
-    ],
+    [Markup.button.callback('📅 Haftalik PRO — 19 000 so\'m / 7 kun', 'pay_plan_pro_weekly')],
+    [Markup.button.callback('📆 Oylik PRO — 49 000 so\'m / 30 kun ⭐', 'pay_plan_pro_monthly')],
+    [Markup.button.callback('1️⃣ Bittalik e\'lon — 5 000 so\'m', 'pay_plan_single_order')],
+    [Markup.button.callback('🧾 To\'lovlarim tarixi', 'pay_history')],
+    [Markup.button.callback('⬅️ Orqaga', 'pay_close')],
   ]);
+}
+
+async function replyTariffsMenu(ctx, { edit = false } = {}) {
+  if (!isPaymentConfigured()) {
+    const msg =
+      '⚠️ To\'lov tizimi hozircha sozlanmagan. Iltimos, admin bilan bog\'laning: @' +
+      String(ADMIN_USERNAME || 'admin').replace(/^@/, '');
+    if (edit) {
+      try {
+        await ctx.editMessageText(msg);
+        return;
+      } catch (_) {}
+    }
+    return ctx.reply(msg);
+  }
+  const user = await getSubscriptionUser(ctx.from.id);
+  const text =
+    '💳 <b>Tariflar</b>\n\n' +
+    subscriptionStatusText(user) +
+    '\n\nKerakli tarifni tanlang:';
+  if (edit) {
+    try {
+      await ctx.editMessageText(text, { parse_mode: 'HTML', ...subscriptionKeyboard() });
+      return;
+    } catch (_) {}
+  }
+  await ctx.reply(text, { parse_mode: 'HTML', ...subscriptionKeyboard() });
 }
 
 const BROKER_BENEFITS_TEXT =
@@ -424,13 +463,11 @@ async function showBrokerBenefits(ctx, phone) {
 }
 
 async function replySubscriptionRequired(ctx) {
+  const user = await getSubscriptionUser(ctx.from.id).catch(() => null);
   await ctx.reply(
     '⚠️ <b>Kunlik bepul limitingiz tugadi!</b>\n\n' +
-      'Siz bugun 1 ta bepul e’lon berdingiz. Yukingiz zudlik bilan barcha haydovchilarga PUSH xabar bo‘lib borishi uchun obunani faollashtiring:\n\n' +
-      '🔹 <b>Haftalik PRO:</b> 19 000 so‘m (7 kun cheksiz)\n' +
-      '🔹 <b>Oylik PRO:</b> 49 000 so‘m (30 kun cheksiz)\n' +
-      '🔹 <b>Bittalik e’lon:</b> 5 000 so‘m\n\n' +
-      'Kerakli tarifni tanlang:',
+      (user ? subscriptionStatusText(user) + '\n\n' : '') +
+      'Yukingiz zudlik bilan haydovchilarga PUSH bo\'lishi uchun tarifni tanlang:',
     { parse_mode: 'HTML', ...subscriptionKeyboard() }
   );
 }
@@ -439,7 +476,7 @@ async function beginBrokerWizard(ctx, phone) {
   const userId = ctx.from.id;
   await ensureBroker(userId, phone);
 
-  const sent = await ctx.reply('🚚 Moshina turi:', brokerCarKeyboard());
+  const sent = await ctx.reply('🚚 Mashina turi:', brokerCarKeyboard());
   brokerSessions.set(userId, {
     step: 'car_type',
     phone,
@@ -491,89 +528,232 @@ bot.action('broker_start_wizard', async (ctx) => {
   }
 });
 
-function paymentInstructions(planId) {
-  const plan = PAYMENT_PLANS[planId];
+function paymentInstructions(payment) {
+  const plan = PAYMENT_PLANS[payment.plan];
+  const card = getPaymentCard();
+  const holder = getPaymentCardHolder();
   return (
-    '💳 <b>To‘lov ma’lumotlari</b>\n\n' +
-    `Tarif: <b>${plan.label} (${plan.amount.toLocaleString('uz-UZ')} so‘m)</b>\n\n` +
-    `Karta: <code>${PAYMENT_CARD}</code>\n` +
-    `Karta egasi: <b>${PAYMENT_CARD_HOLDER}</b>\n\n` +
-    '⚠️ To‘lovni amalga oshirgach, to‘lov cheki (skrinshot)ni ushbu botga rasm holatida yuboring.'
+    `💳 <b>To'lov: ${plan.label}</b>\n` +
+    `Summa: <b>${formatMoney(plan.amount)} so'm</b>\n` +
+    `Karta: <code>${card}</code> (bosib nusxalang)\n` +
+    `Karta egasi: <b>${holder}</b>\n` +
+    `To'lov kodi: <code>${payment.payment_code}</code>\n\n` +
+    'Iloji bo\'lsa, o\'tkazma izohiga shu kodni yozing.\n' +
+    'To\'lagach, chek rasmini yoki faylini shu yerga yuboring.\n' +
+    `Ish vaqti: ${ADMIN_HOURS}`
   );
 }
+
+function paymentActionKeyboard(paymentId) {
+  return Markup.inlineKeyboard([
+    [Markup.button.callback('❌ Bekor qilish', `pay_cancel_${paymentId}`)],
+    [Markup.button.callback('⬅️ Tariflar', 'pay_open_tariffs')],
+  ]);
+}
+
+function adminPaymentCaption(payment, from, warnings = []) {
+  const username = from?.username ? `@${from.username}` : payment.payer_username ? `@${payment.payer_username}` : 'username yo\'q';
+  const warn = warnings.length ? '\n' + warnings.map((w) => `⚠️ ${w}`).join('\n') : '';
+  return (
+    '🔔 <b>Yangi to\'lov cheki!</b>\n' +
+    `👤 Foydalanuvchi: ${from?.first_name || payment.payer_first_name || '—'} ` +
+    `(${username} / ID: ${payment.user_id})\n` +
+    `📦 Tarif: ${paymentPlanLabel(payment.plan)}\n` +
+    `💰 Kutilgan summa: <b>${formatMoney(payment.amount_uzs)} so'm</b>\n` +
+    `🆔 Kod: <code>${payment.payment_code || payment.id}</code>` +
+    warn
+  );
+}
+
+async function notifyAdminsReceipt(ctx, payment, fileId, kind, warnings) {
+  if (!ADMIN_CHAT_ID) {
+    console.error('[payment] ADMIN_CHAT_ID/ADMIN_IDS sozlanmagan');
+    return;
+  }
+  const caption = adminPaymentCaption(payment, ctx.from, warnings);
+  const kb = Markup.inlineKeyboard([
+    [
+      Markup.button.callback('✅ Tasdiqlash', `approve_pay_${payment.id}`),
+      Markup.button.callback('❌ Rad etish', `reject_pay_${payment.id}`),
+    ],
+  ]);
+  let sent;
+  if (kind === 'document') {
+    sent = await ctx.telegram.sendDocument(ADMIN_CHAT_ID, fileId, {
+      parse_mode: 'HTML',
+      caption,
+      ...kb,
+    });
+  } else {
+    sent = await ctx.telegram.sendPhoto(ADMIN_CHAT_ID, fileId, {
+      parse_mode: 'HTML',
+      caption,
+      ...kb,
+    });
+  }
+  await storeAdminMessageRef(payment.id, sent.chat.id, sent.message_id).catch(() => {});
+}
+
+async function handleReceiptUpload(ctx, { fileId, fileUniqueId, kind }) {
+  const awaiting = await getAwaitingPayment(ctx.from.id);
+  if (!awaiting) {
+    await ctx.reply(
+      'Avval tarifni tanlang.',
+      Markup.inlineKeyboard([[Markup.button.callback('💳 Tariflar', 'pay_open_tariffs')]])
+    );
+    return;
+  }
+
+  const { payment, warnings } = await attachReceipt({
+    paymentId: awaiting.id,
+    fileId,
+    fileUniqueId,
+    kind,
+    firstName: ctx.from.first_name,
+    username: ctx.from.username,
+  });
+
+  await ctx.reply(
+    `✅ Chekingiz qabul qilindi. To'lov kodi: <code>${payment.payment_code}</code>.\n` +
+      'Admin tekshirmoqda, odatda 15 daqiqagacha. Tasdiqlangach shu yerda xabar beramiz.',
+    { parse_mode: 'HTML' }
+  );
+
+  await notifyAdminsReceipt(ctx, payment, fileId, kind, warnings);
+}
+
+bot.action('pay_open_tariffs', async (ctx) => {
+  try {
+    await ctx.answerCbQuery();
+    await replyTariffsMenu(ctx, { edit: true });
+  } catch (err) {
+    console.error('[pay_open_tariffs]', err.message);
+    await ctx.answerCbQuery('Xatolik');
+  }
+});
+
+bot.action('pay_close', async (ctx) => {
+  try {
+    await ctx.answerCbQuery();
+    await ctx.editMessageText('Yopildi.').catch(() => {});
+    await sendMainMenu(ctx, '🏠 Asosiy menyu');
+  } catch (err) {
+    await ctx.answerCbQuery();
+  }
+});
+
+bot.action('pay_history', async (ctx) => {
+  try {
+    await ctx.answerCbQuery();
+    const rows = await listUserPayments(ctx.from.id, 10);
+    if (!rows.length) {
+      return ctx.reply('🧾 To\'lovlar tarixi bo\'sh.');
+    }
+    let text = '🧾 <b>To\'lovlarim tarixi</b>\n\n';
+    for (const p of rows) {
+      const d = new Date(p.created_at).toLocaleString('uz-UZ', { timeZone: 'Asia/Tashkent' });
+      text +=
+        `• ${d}\n  ${paymentPlanLabel(p.plan)} — ${formatMoney(p.amount_uzs)} so'm\n` +
+        `  Kod: <code>${p.payment_code || p.id}</code> · ${p.status}\n`;
+    }
+    await ctx.reply(text, { parse_mode: 'HTML' });
+  } catch (err) {
+    console.error('[pay_history]', err.message);
+    await ctx.answerCbQuery('Xatolik');
+  }
+});
+
+bot.action(/^pay_cancel_(\d+)$/, async (ctx) => {
+  try {
+    await cancelAwaitingPayment(ctx.from.id);
+    await ctx.answerCbQuery('Bekor qilindi');
+    await replyTariffsMenu(ctx, { edit: true });
+  } catch (err) {
+    console.error('[pay_cancel]', err.message);
+    await ctx.answerCbQuery('Xatolik');
+  }
+});
 
 bot.action(/^pay_plan_(pro_weekly|pro_monthly|single_order)$/, async (ctx) => {
   const planId = ctx.match[1];
   try {
     if (!PAYMENT_PLANS[planId]) return ctx.answerCbQuery('Tarif topilmadi');
-    receiptSessions.set(ctx.from.id, {
+    if (!isPaymentConfigured()) {
+      return ctx.answerCbQuery('To\'lov sozlanmagan', { show_alert: true });
+    }
+    const payment = await createAwaitingPayment({
+      userId: ctx.from.id,
       plan: planId,
-      createdAt: Date.now(),
+      firstName: ctx.from.first_name,
+      username: ctx.from.username,
     });
     await ctx.answerCbQuery();
-    await ctx.editMessageText(paymentInstructions(planId), {
+    await ctx.editMessageText(paymentInstructions(payment), {
       parse_mode: 'HTML',
+      ...paymentActionKeyboard(payment.id),
     });
   } catch (err) {
     console.error('[payment.plan]', err.message);
-    await ctx.answerCbQuery('Xatolik yuz berdi');
+    await ctx.answerCbQuery(err.message === 'PAYMENT_NOT_CONFIGURED' ? 'To\'lov sozlanmagan' : 'Xatolik yuz berdi');
   }
 });
 
-function adminPaymentCaption(payment, from) {
-  const username = from?.username ? `@${from.username}` : 'username yo‘q';
-  return (
-    '🔔 <b>Yangi to‘lov cheki!</b>\n' +
-    `👤 Foydalanuvchi: ${from?.first_name || payment.payer_first_name || '—'} ` +
-    `(${username} / ID: ${payment.user_id})\n` +
-    `📦 Tarif: ${paymentPlanLabel(payment.plan)}\n` +
-    `💰 Summa: ${Number(payment.amount_uzs || 0).toLocaleString('uz-UZ')} so‘m\n` +
-    `🆔 To‘lov ID: #${payment.id}`
-  );
-}
+bot.action(/^pay_retry_(\d+)$/, async (ctx) => {
+  const paymentId = Number(ctx.match[1]);
+  try {
+    const payment = await reopenForReceipt(paymentId);
+    if (!payment || Number(payment.user_id) !== Number(ctx.from.id)) {
+      return ctx.answerCbQuery('To\'lov topilmadi', { show_alert: true });
+    }
+    await ctx.answerCbQuery();
+    await ctx.reply(paymentInstructions(payment), {
+      parse_mode: 'HTML',
+      ...paymentActionKeyboard(payment.id),
+    });
+  } catch (err) {
+    console.error('[pay_retry]', err.message);
+    await ctx.answerCbQuery('Xatolik');
+  }
+});
 
 bot.on('photo', async (ctx, next) => {
-  const session = receiptSessions.get(ctx.from.id);
-  if (!session?.plan) return next();
-
   try {
+    const awaiting = await getAwaitingPayment(ctx.from.id);
+    if (!awaiting) return next();
     const photo = ctx.message.photo?.[ctx.message.photo.length - 1];
     if (!photo?.file_id) {
       return ctx.reply('Chek rasmini qayta yuboring.');
     }
-
-    const payment = await createPayment({
-      userId: ctx.from.id,
-      plan: session.plan,
-      receiptPhotoId: photo.file_id,
-      firstName: ctx.from.first_name,
-      username: ctx.from.username,
-    });
-    receiptSessions.delete(ctx.from.id);
-
-    await ctx.reply(
-      '✅ To‘lov cheki qabul qilindi!\n' +
-        'Admin tasdiqlashi bilan obunangiz avtomatik yoqiladi ' +
-        '(odatiy vaqt: 5–15 daqiqa).'
-    );
-
-    if (!ADMIN_CHAT_ID) {
-      console.error('[payment] ADMIN_CHAT_ID/ADMIN_IDS sozlanmagan');
-      return;
-    }
-
-    await ctx.telegram.sendPhoto(ADMIN_CHAT_ID, photo.file_id, {
-      parse_mode: 'HTML',
-      caption: adminPaymentCaption(payment, ctx.from),
-      ...Markup.inlineKeyboard([
-        [
-          Markup.button.callback('✅ Tasdiqlash', `approve_pay_${payment.id}`),
-          Markup.button.callback('❌ Rad etish', `reject_pay_${payment.id}`),
-        ],
-      ]),
+    await handleReceiptUpload(ctx, {
+      fileId: photo.file_id,
+      fileUniqueId: photo.file_unique_id,
+      kind: 'photo',
     });
   } catch (err) {
-    console.error('[payment.receipt]', err.message);
+    console.error('[payment.receipt.photo]', err.message);
+    await ctx.reply('Chekni saqlashda xatolik. Iltimos, qayta yuboring.');
+  }
+});
+
+bot.on('document', async (ctx, next) => {
+  try {
+    const awaiting = await getAwaitingPayment(ctx.from.id);
+    if (!awaiting) return next();
+    const doc = ctx.message.document;
+    if (!doc?.file_id) {
+      return ctx.reply('Chek faylini qayta yuboring.');
+    }
+    const mime = String(doc.mime_type || '');
+    if (mime && !/^image\//i.test(mime) && mime !== 'application/pdf') {
+      return ctx.reply('Chek sifatida rasm yoki PDF yuboring.');
+    }
+    await handleReceiptUpload(ctx, {
+      fileId: doc.file_id,
+      fileUniqueId: doc.file_unique_id,
+      kind: 'document',
+    });
+  } catch (err) {
+    console.error('[payment.receipt.doc]', err.message);
     await ctx.reply('Chekni saqlashda xatolik. Iltimos, qayta yuboring.');
   }
 });
@@ -885,27 +1065,59 @@ bot.action('admin_check_payments', async (ctx) => {
   }
   try {
     await ctx.answerCbQuery();
-    const { data: pendingPayments } = await supabase
-      .from('payments')
-      .select('*')
-      .eq('status', 'pending')
-      .order('created_at', { ascending: false })
-      .limit(10);
+    const pendingPayments = await listPendingPayments(10);
 
-    if (!pendingPayments || pendingPayments.length === 0) {
+    if (!pendingPayments.length) {
       return ctx.reply('✅ Kutilayotgan to\'lovlar yo\'q.');
     }
 
-    let text = '💳 <b>Kutilayotgan To\'lovlar (oxirgi 10 ta)</b>\n━━━━━━━━━━━━━━━\n';
+    await ctx.reply('💳 <b>Kutilayotgan to\'lovlar</b>', { parse_mode: 'HTML' });
     for (const p of pendingPayments) {
-      const plan = p.plan || 'unknown';
-      const amount = p.amount_uzs || 0;
-      text += `\n• ID: <code>${p.id}</code>\n  Foydalanuvchi: ${p.user_id}\n  Summa: ${amount} so\'m (${plan})\n  Sana: ${new Date(p.created_at).toLocaleString('uz-UZ')}`;
+      const text =
+        `• Kod: <code>${p.payment_code || p.id}</code>\n` +
+        `  User: ${p.user_id}\n` +
+        `  ${paymentPlanLabel(p.plan)} — <b>${formatMoney(p.amount_uzs)} so'm</b>\n` +
+        `  ${new Date(p.created_at).toLocaleString('uz-UZ', { timeZone: 'Asia/Tashkent' })}`;
+      const rows = [
+        [
+          Markup.button.callback('✅', `approve_pay_${p.id}`),
+          Markup.button.callback('❌', `reject_pay_${p.id}`),
+        ],
+      ];
+      if (p.receipt_photo_id) {
+        rows.push([Markup.button.callback('🖼 Chekni ko\'rish', `admin_view_pay_${p.id}`)]);
+      }
+      await ctx.reply(text, {
+        parse_mode: 'HTML',
+        ...Markup.inlineKeyboard(rows),
+      });
     }
-    await ctx.reply(text, { parse_mode: 'HTML' });
   } catch (err) {
     console.error('[admin.payments]', err.message);
     await ctx.answerCbQuery("Ma'lumotlar yuklab bo'lmadi", { show_alert: true });
+  }
+});
+
+bot.action(/^admin_view_pay_(\d+)$/, async (ctx) => {
+  if (!isAdmin(ctx.from.id)) {
+    return ctx.answerCbQuery('Faqat admin uchun', { show_alert: true });
+  }
+  const paymentId = Number(ctx.match[1]);
+  try {
+    const payment = await getPayment(paymentId);
+    if (!payment?.receipt_photo_id) {
+      return ctx.answerCbQuery('Chek topilmadi', { show_alert: true });
+    }
+    await ctx.answerCbQuery();
+    const caption = adminPaymentCaption(payment, null);
+    if (payment.receipt_kind === 'document') {
+      await ctx.replyWithDocument(payment.receipt_photo_id, { caption, parse_mode: 'HTML' });
+    } else {
+      await ctx.replyWithPhoto(payment.receipt_photo_id, { caption, parse_mode: 'HTML' });
+    }
+  } catch (err) {
+    console.error('[admin_view_pay]', err.message);
+    await ctx.answerCbQuery('Xatolik');
   }
 });
 
@@ -917,8 +1129,8 @@ bot.action('admin_broadcast', async (ctx) => {
   try {
     await ctx.answerCbQuery();
     await ctx.reply(
-      '📢 <b>Broadcast Xabar</b>\n\n' +
-      'Quyidagi xabanni kiriting (barcha foydalanuvchilarga yuboriladi):\n\n' +
+      '📢 <b>Broadcast xabar</b>\n\n' +
+      'Quyidagi xabarni kiriting (barcha foydalanuvchilarga yuboriladi):\n\n' +
       '/broadcast_send &lt;xabar matni&gt;\n\n' +
       'Masalan: /broadcast_send Salom! Yangi xususiyat qo\'shildi!',
       { parse_mode: 'HTML' }
@@ -927,6 +1139,56 @@ bot.action('admin_broadcast', async (ctx) => {
     console.error('[admin.broadcast]', err.message);
     await ctx.answerCbQuery('Xatolik', { show_alert: true });
   }
+});
+
+bot.command('broadcast_send', async (ctx) => {
+  if (!isAdmin(ctx.from.id)) return;
+  const text = ctx.message.text.replace(/^\/broadcast_send(@\w+)?\s*/i, '').trim();
+  if (!text) {
+    return ctx.reply('Foydalanish: /broadcast_send &lt;matn&gt;', { parse_mode: 'HTML' });
+  }
+  await ctx.reply(
+    `📢 Yuborilsinmi?\n\n${text}`,
+    Markup.inlineKeyboard([
+      [
+        Markup.button.callback('✅ Ha, yubor', 'broadcast_confirm'),
+        Markup.button.callback('❌ Bekor', 'broadcast_abort'),
+      ],
+    ])
+  );
+  ctx.session = ctx.session || {};
+  // telegraf session yo'q — Map
+  if (!global.__karvonBroadcast) global.__karvonBroadcast = new Map();
+  global.__karvonBroadcast.set(ctx.from.id, text);
+});
+
+bot.action('broadcast_abort', async (ctx) => {
+  if (!isAdmin(ctx.from.id)) return ctx.answerCbQuery();
+  global.__karvonBroadcast?.delete(ctx.from.id);
+  await ctx.answerCbQuery('Bekor');
+  await ctx.editMessageText('Broadcast bekor qilindi.');
+});
+
+bot.action('broadcast_confirm', async (ctx) => {
+  if (!isAdmin(ctx.from.id)) return ctx.answerCbQuery();
+  const text = global.__karvonBroadcast?.get(ctx.from.id);
+  if (!text) return ctx.answerCbQuery('Matn topilmadi', { show_alert: true });
+  global.__karvonBroadcast.delete(ctx.from.id);
+  await ctx.answerCbQuery('Yuborilmoqda...');
+  await ctx.editMessageText('📢 Yuborilmoqda...');
+
+  const { data: users } = await supabase.from('users').select('id').limit(5000);
+  let ok = 0;
+  let fail = 0;
+  for (const u of users || []) {
+    try {
+      await ctx.telegram.sendMessage(u.id, text);
+      ok++;
+    } catch {
+      fail++;
+    }
+  }
+  await ctx.reply(`✅ Broadcast tugadi. Yuborildi: ${ok}, xato: ${fail}`);
 });
 
 
@@ -989,23 +1251,41 @@ bot.action(/^approve_pay_(\d+)$/, async (ctx) => {
   }
   const paymentId = Number(ctx.match[1]);
   try {
-    const result = await approvePayment(paymentId);
-    if (!result.ok) return ctx.answerCbQuery('Bu to‘lov allaqachon ko‘rib chiqilgan');
+    const result = await approvePayment(paymentId, ctx.from.id);
+    if (!result.ok) return ctx.answerCbQuery('Allaqachon ko\'rib chiqilgan', { show_alert: true });
 
     await ctx.answerCbQuery('Tasdiqlandi');
+    const adminName = ctx.from.first_name || ctx.from.username || ctx.from.id;
     await editPaymentAdminMessage(
       ctx,
-      `✅ <b>Tasdiqlangan — ${new Date().toLocaleString('uz-UZ')}</b>`
+      `✅ <b>Tasdiqlandi</b> — ${adminName}, ${new Date().toLocaleString('uz-UZ', { timeZone: 'Asia/Tashkent' })}`
     );
+
+    const user = await getSubscriptionUser(result.payment.user_id).catch(() => null);
+    let until = '';
+    if (user?.subscription_expires_at && result.payment.plan !== 'single_order') {
+      until =
+        ' ' +
+        new Date(user.subscription_expires_at).toLocaleDateString('uz-UZ', {
+          timeZone: 'Asia/Tashkent',
+        }) +
+        ' gacha faol.';
+    } else if (result.payment.plan === 'single_order') {
+      until = ' 1 ta bittalik kredit qo\'shildi.';
+    }
 
     try {
       await ctx.telegram.sendMessage(
         result.payment.user_id,
-        `🎉 <b>To‘lovingiz tasdiqlandi!</b>\n` +
-          `${paymentPlanLabel(result.payment.plan)} faollashtirildi.\n` +
-          'Endi yuklaringiz mos haydovchilarga zudlik bilan PUSH qilinadi. ' +
-          'Boshlash uchun menyudan yuk joylang!',
-        { parse_mode: 'HTML' }
+        `🎉 <b>To'lovingiz tasdiqlandi!</b>\n` +
+          `${paymentPlanLabel(result.payment.plan)}${until}\n` +
+          'Boshlash uchun menyudan e\'lon bering!',
+        {
+          parse_mode: 'HTML',
+          ...Markup.inlineKeyboard([
+            [Markup.button.callback('📦 E\'lon berish', 'broker_start_wizard')],
+          ]),
+        }
       );
     } catch (notifyErr) {
       console.error('[payment.approve.notify]', notifyErr.message);
@@ -1022,27 +1302,64 @@ bot.action(/^reject_pay_(\d+)$/, async (ctx) => {
   }
   const paymentId = Number(ctx.match[1]);
   try {
-    const result = await rejectPayment(paymentId);
-    if (!result.ok) return ctx.answerCbQuery('Bu to‘lov allaqachon ko‘rib chiqilgan');
+    await ctx.answerCbQuery();
+    await ctx.reply(
+      `❌ Rad sababini tanlang (to'lov #${paymentId}):`,
+      Markup.inlineKeyboard([
+        [Markup.button.callback('Summa kam', `reject_reason_${paymentId}_sum_low`)],
+        [Markup.button.callback("Chek o'qilmadi", `reject_reason_${paymentId}_unreadable`)],
+        [Markup.button.callback("To'lov topilmadi", `reject_reason_${paymentId}_not_found`)],
+        [Markup.button.callback('Boshqa', `reject_reason_${paymentId}_other`)],
+      ])
+    );
+  } catch (err) {
+    console.error('[payment.reject]', err.message);
+    await ctx.answerCbQuery('Rad etishda xatolik');
+  }
+});
+
+bot.action(/^reject_reason_(\d+)_(sum_low|unreadable|not_found|other)$/, async (ctx) => {
+  if (!isAdmin(ctx.from.id)) {
+    return ctx.answerCbQuery('Faqat admin uchun', { show_alert: true });
+  }
+  const paymentId = Number(ctx.match[1]);
+  const reasonKey = ctx.match[2];
+  const reasonLabel = REJECT_REASONS[reasonKey] || reasonKey;
+  try {
+    const result = await rejectPayment(paymentId, reasonLabel, ctx.from.id);
+    if (!result.ok) return ctx.answerCbQuery('Allaqachon ko\'rib chiqilgan', { show_alert: true });
 
     await ctx.answerCbQuery('Rad etildi');
+    await ctx.editMessageText(`❌ Rad: ${reasonLabel}`).catch(() => {});
     await editPaymentAdminMessage(
       ctx,
-      `❌ <b>Rad etilgan — ${new Date().toLocaleString('uz-UZ')}</b>`
+      `❌ <b>Rad etilgan</b> — ${reasonLabel} · ${new Date().toLocaleString('uz-UZ', { timeZone: 'Asia/Tashkent' })}`
     );
 
     try {
       await ctx.telegram.sendMessage(
         result.payment.user_id,
-        `❌ To‘lov chekingiz tasdiqlanmadi.\n` +
-          `Iltimos, admin bilan bog‘laning: @${ADMIN_USERNAME.replace(/^@/, '')}`
+        `❌ Chek tasdiqlanmadi.\nSabab: <b>${reasonLabel}</b>\n` +
+          `Admin: @${String(ADMIN_USERNAME).replace(/^@/, '')}`,
+        {
+          parse_mode: 'HTML',
+          ...Markup.inlineKeyboard([
+            [Markup.button.callback('🔁 Qayta chek yuborish', `pay_retry_${paymentId}`)],
+            [
+              Markup.button.url(
+                '💬 Adminga yozish',
+                `https://t.me/${String(ADMIN_USERNAME).replace(/^@/, '')}`
+              ),
+            ],
+          ]),
+        }
       );
     } catch (notifyErr) {
       console.error('[payment.reject.notify]', notifyErr.message);
     }
   } catch (err) {
-    console.error('[payment.reject]', err.message);
-    await ctx.answerCbQuery('Rad etishda xatolik');
+    console.error('[payment.reject.reason]', err.message);
+    await ctx.answerCbQuery('Xatolik');
   }
 });
 
@@ -1164,7 +1481,7 @@ bot.action(/^drv_loc_(.+)$/, async (ctx) => {
     await editWizard(
       ctx,
       next,
-      `Moshina: <b>${session.car_type}</b>\nHozir: <b>${region.label}</b>\n\n🏁 Qayerga bormoqchisiz?`,
+      `Mashina: <b>${session.car_type}</b>\nHozir: <b>${region.label}</b>\n\n🏁 Qayerga bormoqchisiz?`,
       driverRegionKeyboard('drv_dest', {
         extra: [[Markup.button.callback('🌍 Istalgan viloyatga', 'drv_dest_any')]],
       })
@@ -1465,7 +1782,7 @@ bot.action(/^drv_from_(.+)$/, async (ctx) => {
 
   await ctx.answerCbQuery();
   await ctx.editMessageText(
-    `Moshina: <b>${session.car_type}</b>\n` +
+    `Mashina: <b>${session.car_type}</b>\n` +
       `Qayerdan: <b>${fromLabel}</b>\n\n` +
       '🏁 Yukni <b>QAYERGA</b> yetkazasiz?\n' +
       '<i>(Boradigan asosiy joyingiz)</i>',
@@ -1494,7 +1811,7 @@ bot.action(/^drv_to_(.+)$/, async (ctx) => {
 
   await ctx.answerCbQuery();
   await ctx.editMessageText(
-    `Moshina: <b>${session.car_type}</b>\n` +
+    `Mashina: <b>${session.car_type}</b>\n` +
       `Marshrut: <b>${session.from_region}</b> ➔ <b>${toLabel}</b>\n\n` +
       '📝 Mashinangiz davlat raqamini kiriting:\n' +
       '<i>(Misol: 01 A 123 AA)</i>',
@@ -1514,9 +1831,120 @@ bot.action(/^brk_car_(.+)$/, async (ctx) => {
 
   await ctx.answerCbQuery();
   await ctx.editMessageText(
-    `🚚 Moshina: <b>${carType}</b>\n\n🔄 <b>Yuklash viloyati:</b>`,
-    { parse_mode: 'HTML', ...brokerRegionKeyboard('brk_from') }
+    `🚚 Mashina: <b>${carType}</b>\n\n🔄 <b>Yuklash viloyati:</b>`,
+    { parse_mode: 'HTML', ...brokerRegionKeyboard('brk_from', { backAction: 'brk_back' }) }
   );
+});
+
+bot.action('brk_cancel', async (ctx) => {
+  clearBroker(ctx.from.id);
+  await ctx.answerCbQuery('Bekor qilindi');
+  try {
+    await ctx.editMessageText('❌ E\'lon bekor qilindi.');
+  } catch (_) {}
+  await sendMainMenu(ctx, '🏠 Asosiy menyu');
+});
+
+bot.action('brk_edit_details', async (ctx) => {
+  const session = brokerSessions.get(ctx.from.id);
+  if (!session?.from_region) return ctx.answerCbQuery('Sessiya tugagan');
+  brokerSessions.set(ctx.from.id, { ...session, step: 'details', cargo_details: undefined });
+  await ctx.answerCbQuery();
+  await ctx.reply(
+    '📝 Yuk turi, vazni va taklif narxini bitta xabarda yozing:\n' +
+      "<i>(Misol: Mebel, 20tn, 6 mln so'm)</i>",
+    { parse_mode: 'HTML' }
+  );
+});
+
+bot.action('brk_back', async (ctx) => {
+  const userId = ctx.from.id;
+  const session = brokerSessions.get(userId);
+  if (!session) {
+    return ctx.answerCbQuery('Sessiya tugagan — qaytadan boshlang');
+  }
+  try {
+    await ctx.answerCbQuery();
+    const step = session.step;
+    if (step === 'confirm' || step === 'details') {
+      brokerSessions.set(userId, { ...session, step: 'to_region', to_region: undefined, cargo_details: undefined });
+      await ctx.editMessageText(
+        `🚚 ${session.truck_type} | Yuklash: <b>${session.from_region}</b>\n\n🏁 <b>Tushirish viloyati:</b>`,
+        { parse_mode: 'HTML', ...brokerRegionKeyboard('brk_to', { backAction: 'brk_back' }) }
+      ).catch(async () => {
+        await ctx.reply(
+          `🚚 ${session.truck_type} | Yuklash: <b>${session.from_region}</b>\n\n🏁 <b>Tushirish viloyati:</b>`,
+          { parse_mode: 'HTML', ...brokerRegionKeyboard('brk_to', { backAction: 'brk_back' }) }
+        );
+      });
+      return;
+    }
+    if (step === 'to_region') {
+      brokerSessions.set(userId, {
+        ...session,
+        step: 'from_region',
+        from_region: undefined,
+        to_region: undefined,
+      });
+      await ctx.editMessageText(
+        `🚚 Mashina: <b>${session.truck_type}</b>\n\n🔄 <b>Yuklash viloyati:</b>`,
+        { parse_mode: 'HTML', ...brokerRegionKeyboard('brk_from', { backAction: 'brk_back' }) }
+      );
+      return;
+    }
+    // from_region yoki car_type
+    brokerSessions.set(userId, { phone: session.phone, step: 'car_type' });
+    await ctx.editMessageText('🚚 Mashina turi:', brokerCarKeyboard());
+  } catch (err) {
+    console.error('[brk_back]', err.message);
+  }
+});
+
+bot.action('drv_cancel', async (ctx) => {
+  profileSessions.delete(ctx.from.id);
+  await ctx.answerCbQuery('Bekor qilindi');
+  try {
+    await ctx.editMessageText('❌ Ro\'yxatdan o\'tish bekor qilindi.');
+  } catch (_) {}
+  await sendMainMenu(ctx, '🏠 Asosiy menyu');
+});
+
+bot.action('drv_back', async (ctx) => {
+  const userId = ctx.from.id;
+  const session = profileSessions.get(userId);
+  if (!session) return ctx.answerCbQuery('Sessiya tugagan');
+  try {
+    await ctx.answerCbQuery();
+    const step = session.step;
+    if (step === 'body_type' || step === 'car_type') {
+      const tgName = telegramDisplayName(ctx.from);
+      profileSessions.set(userId, { ...session, step: 'full_name' });
+      await ctx.editMessageText(
+        '🪪 <b>Haydovchi guvohnomasi</b>\n\n👤 Ism-familiyangizni yozing yoki Telegram ismingizni tanlang.',
+        { parse_mode: 'HTML', ...driverNameKeyboard(tgName) }
+      );
+      return;
+    }
+    if (step === 'truck_number' || step === 'from_region' || step === 'location') {
+      profileSessions.set(userId, { ...session, step: 'body_type' });
+      await ctx.editMessageText(
+        `Mashina: <b>${session.car_type}</b>\n\n📦 Kuzov turini tanlang:`,
+        { parse_mode: 'HTML', ...driverBodyKeyboard() }
+      );
+      return;
+    }
+    if (step === 'route_preset' || step === 'to_region') {
+      profileSessions.set(userId, { ...session, step: 'from_region' });
+      await ctx.editMessageText(
+        `Mashina: <b>${session.car_type}</b>\n\n📍 Hozir qaysi viloyatdasiz?`,
+        { parse_mode: 'HTML', ...driverRegionKeyboard('drv_from') }
+      );
+      return;
+    }
+    await ctx.editMessageText('🚚 Mashina turi:', driverCarKeyboard());
+  } catch (err) {
+    console.error('[drv_back]', err.message);
+  }
 });
 
 bot.action(/^brk_from_(.+)$/, async (ctx) => {
@@ -1768,32 +2196,15 @@ bot.hears(BTN_BUSY, async (ctx) => {
   }
 });
 
-// ─── /neworder wizard ────────────────────────────────────────────────────────
+// ─── /neworder — limit chetlab o'tmasligi uchun broker oqimiga yo'naltiriladi ─
 
 bot.command('neworder', async (ctx) => {
-  const userId = ctx.from.id;
-
   try {
-    const { data: user, error } = await supabase
-      .from('users')
-      .select('role, phone')
-      .eq('id', userId)
-      .single();
-
-    if (error || !user) {
-      return ctx.reply('Avval /start orqali ro\'yxatdan o\'ting.');
-    }
-
-    if (user.role !== ROLES.CLIENT) {
-      return ctx.reply('Bu buyruq faqat yuk egalari uchun.');
-    }
-
-    wizardSessions.set(userId, { step: WIZARD_STEPS.FROM, data: { phone: user.phone } });
-
     await ctx.reply(
-      '📦 <b>Yangi buyurtma</b>\n\nQaysi hududdan yuk jo\'natmoqchisiz?',
-      { parse_mode: 'HTML', ...regionKeyboard('wiz_from') }
+      '📦 E\'lon berish endi menyu orqali: 「📦 Yuk Joylash」.\n' +
+        'Kunlik limit va obuna shu oqimda tekshiriladi.'
     );
+    await startBrokerFlow(ctx);
   } catch (err) {
     console.error('[neworder]', err.message);
     await ctx.reply('Xatolik yuz berdi.');
@@ -1899,11 +2310,16 @@ bot.on('text', async (ctx, next) => {
         `📍 ${brk.from_region} ➔ ${brk.to_region}\n` +
         `📝 ${text}\n` +
         `📞 ${brk.phone}\n\n` +
-        'Tasdiqlang — yuk rasmiy guruhga TEKIN chiqadi va haydovchilarga yuboriladi:',
+        'Tasdiqlang — e\'lon joylanadi va haydovchilarga yuboriladi:',
       {
         parse_mode: 'HTML',
         ...Markup.inlineKeyboard([
-          [Markup.button.callback('🚀 Guruhga Tekin Chiqarish', 'brk_publish')],
+          [Markup.button.callback("✅ E'lonni joylash", 'brk_publish')],
+          [Markup.button.callback('✏️ Tahrirlash', 'brk_edit_details')],
+          [
+            Markup.button.callback('⬅️ Orqaga', 'brk_back'),
+            Markup.button.callback('❌ Bekor qilish', 'brk_cancel'),
+          ],
         ]),
       }
     );
@@ -2150,7 +2566,9 @@ bot.action(/^call_order_(.+)$/, async (ctx) => {
   try {
     const profile = await getDriverProfile(ctx.from.id);
     if (!hasRouteProfile(profile)) {
-      await ctx.answerCbQuery("Raqam faqat haydovchilarga ochiladi", { show_alert: true });
+      await ctx.answerCbQuery("Raqam faqat to'liq profili bor haydovchilarga ochiladi", {
+        show_alert: true,
+      });
       pendingOrderByUser.set(ctx.from.id, orderId);
       await beginDriverProfileFlow(ctx);
       return;
@@ -2160,11 +2578,22 @@ bot.action(/^call_order_(.+)$/, async (ctx) => {
       const msg = reason === 'taken' ? 'Bu yuk allaqachon olingan!' : EXPIRED_USER_MSG;
       return ctx.answerCbQuery(msg, { show_alert: true });
     }
+
+    const reveal = await recordPhoneReveal(orderId, ctx.from.id);
+    if (!reveal.ok) {
+      return ctx.answerCbQuery(reveal.message || "Raqam ochish tugadi", { show_alert: true });
+    }
+
     const phone = normalizePhone(order.phone_number) || order.phone_number;
     await ctx.answerCbQuery();
-    await ctx.reply(`📞 Mijoz raqami: <b>${phone}</b>\nQo'ng'iroq qiling.`, {
-      parse_mode: 'HTML',
-    });
+    let text = `📞 Mijoz raqami: <b>${phone}</b>\nQo'ng'iroq qiling.`;
+    if (reveal.warnNearLimit || reveal.count >= reveal.limit) {
+      text +=
+        `\n\n⚠️ Bu yuk bo'yicha raqam ochish limiti (${reveal.limit}) tugadi — yuk band bo'lishi mumkin.`;
+    } else if (reveal.count >= Math.max(1, reveal.limit - 1)) {
+      text += `\n\n⚠️ Diqqat: yuk band bo'lishi mumkin (raqam ochish ${reveal.count}/${reveal.limit}).`;
+    }
+    await ctx.reply(text, { parse_mode: 'HTML' });
   } catch (err) {
     console.error('[call_order]', err.message);
     await ctx.answerCbQuery('Xatolik').catch(() => {});
@@ -2212,9 +2641,17 @@ bot.action(/^deal_failed_(.+)$/, async (ctx) => {
     await ctx.answerCbQuery('Tushunarli. Keyingi safar omad!');
     await rejectDeal(orderId, driverId);
     await ctx.editMessageText(
-      ctx.callbackQuery.message.text + '\n\n❌ Kelishilmadi.',
+      ctx.callbackQuery.message.text + '\n\n❌ Kelishilmadi. Yuk qayta ochildi.',
       { parse_mode: 'HTML' }
     );
+    try {
+      const { data: order } = await supabase.from('orders').select('*').eq('id', orderId).maybeSingle();
+      if (order?.status === 'active') {
+        await matchAndNotifyDrivers(ctx.telegram, order);
+      }
+    } catch (pushErr) {
+      console.error('[deal_failed] re-push:', pushErr.message);
+    }
   } catch (err) {
     console.error('[deal_failed]', err.message);
     await ctx.answerCbQuery('Xatolik');
@@ -2286,7 +2723,7 @@ function startBotWatchdog() {
       };
 
       bot
-        .launch({ dropPendingUpdates: true }, () => {
+        .launch({ dropPendingUpdates: false }, () => {
           // 409 ba'zan callbackdan keyin keladi — qisqa kutamiz
           setTimeout(() => {
             console.log(`🚀 Karvon bot ishga tushdi — @${bot.botInfo?.username}`);
@@ -2297,7 +2734,16 @@ function startBotWatchdog() {
             } catch (err) {
               console.error('[bot] expiry loop:', err.message);
             }
-            startFeedbackLoop(bot.telegram);
+            try {
+              startFeedbackLoop(bot.telegram);
+            } catch (err) {
+              console.error('[bot] feedback loop:', err.message);
+            }
+            try {
+              startSubscriptionLoops(bot.telegram);
+            } catch (err) {
+              console.error('[bot] subscription loops:', err.message);
+            }
             finish(null);
           }, 800);
         })

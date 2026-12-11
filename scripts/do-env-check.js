@@ -14,9 +14,11 @@ const KEYS = [
   'API_ID',
   'API_HASH',
   'SUPABASE_URL',
-  'SUPABASE_KEY',
+  'SUPABASE_SERVICE_KEY',
   'DEEPSEEK_API_KEY',
   'CARGO_GROUPS',
+  'PAYMENT_CARD',
+  'PAYMENT_CARD_HOLDER',
 ];
 const { loadSession, encodeSessionB64 } = require('../lib/session');
 
