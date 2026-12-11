@@ -14,7 +14,8 @@
     "backfill": "node scripts/backfill.js",
     "stop": "node scripts/stop-karvon.js",
     "verify:migrations": "node scripts/verify-migrations.js",
-    "test:supabase": "node scripts/test-supabase.js"
+    "test:supabase": "node scripts/test-supabase.js",
+    "test": "node --test test/*.test.js"
   },
   "engines": {
     "node": ">=18.0.0"

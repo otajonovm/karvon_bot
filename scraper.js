@@ -554,7 +554,11 @@ async function runScraper() {
     );
     liveStats.processed = 0;
     logAiStats();
+    require('./lib/scraperHealth')
+      .touchScraperHeartbeat(`ram=${rssMb}`)
+      .catch(() => {});
   }, 60_000);
+  require('./lib/scraperHealth').touchScraperHeartbeat('started').catch(() => {});
 
   if (process.env.SCRAPER_BACKFILL === '1') {
     console.log('\n[scraper] Oxirgi 15 ta xabar tekshirilmoqda (SCRAPER_BACKFILL=1)...');

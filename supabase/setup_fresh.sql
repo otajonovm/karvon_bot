@@ -137,3 +137,26 @@ CREATE POLICY "bot_order_tracking_all" ON order_tracking
 
 CREATE POLICY "bot_payments_all" ON payments
   FOR ALL TO anon, authenticated USING (true) WITH CHECK (true);
+
+-- Deferred UX (migration_ux_deferred.sql bilan bir xil)
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS price_uzs BIGINT;
+ALTER TABLE orders ADD COLUMN IF NOT EXISTS price_text TEXT;
+ALTER TABLE drivers ADD COLUMN IF NOT EXISTS accepts_return BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE brokers ADD COLUMN IF NOT EXISTS intro_seen BOOLEAN NOT NULL DEFAULT false;
+
+CREATE TABLE IF NOT EXISTS bot_sessions (
+  user_id    BIGINT NOT NULL,
+  flow       TEXT NOT NULL,
+  state      JSONB NOT NULL DEFAULT '{}'::jsonb,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (user_id, flow)
+);
+
+CREATE TABLE IF NOT EXISTS service_heartbeats (
+  service  TEXT PRIMARY KEY,
+  seen_at  TIMESTAMPTZ NOT NULL,
+  detail   TEXT
+);
+
+ALTER TABLE bot_sessions ENABLE ROW LEVEL SECURITY;
+ALTER TABLE service_heartbeats ENABLE ROW LEVEL SECURITY;
